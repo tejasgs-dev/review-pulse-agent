@@ -26,7 +26,7 @@ This plan puts ReviewPulse online using only free plans. It is written for someo
    │          │  (2) one request after the page is drawn       │ (5) redeploys on every
    │          │  ─────────────────────────────▶ ┌──────────────┴───────────────┐  push to main
    │          │ ◀──── run status, MCP health ── │ RENDER  backend API (free)   │
-   └──────────┘   (may take ~1 min to wake up)  │ "review-pulse-api"           │
+   └──────────┘   (may take ~1 min to wake up)  │ "review-pulse-agent"         │
                                                 │ read-only; can't run the job │
                                                 └───┬──────────────────┬───────┘
                        (3) asks "how did the last   │                  │ (4) GET /healthz
@@ -107,7 +107,7 @@ No real values here, ever. Values go only into the platform dashboards.
 | `ANTHROPIC_API_KEY` | No | Only for `--engine llm` with the Claude provider. Leave it out to stay free. |
 | `GITHUB_TOKEN` | Automatic | GitHub creates it for each run; don't add it. The workflow uses it to commit `site/pulses/` (`permissions: contents: write`). |
 
-### Render → backend service (`review-pulse-api`) → Environment
+### Render → backend service (`review-pulse-agent`) → Environment
 
 | Name | Required? | What it's for |
 |---|---|---|
@@ -169,7 +169,7 @@ If it leaks, it can only read this public repo's Actions runs, which anyone can 
 2. Click **New** → **Web Service**.
 3. On the **Git Provider** tab, pick `tejasgs-dev/review-pulse-agent` (click **Configure GitHub** first if Render can't see it yet).
 4. Fill in the form:
-   - **Name**: `review-pulse-api`. Your address becomes `https://review-pulse-api.onrender.com` (if the name is taken, Render adds a suffix; use the address it shows).
+   - **Name**: `review-pulse-agent`. Your address becomes `https://review-pulse-agent.onrender.com` (if the name is taken, Render adds a suffix; use the address it shows).
    - **Region**: the same region as `gworkspace-mcp` (e.g. *Singapore*).
    - **Branch**: `main`
    - **Root Directory**: `backend` (if the field isn't on this form, set it after creation in **Settings → Build → Root Directory**).
@@ -188,7 +188,7 @@ If it leaks, it can only read this public repo's Actions runs, which anyone can 
 
    This makes Render redeploy only when the backend code or the pulse data changes, not on every edit to docs or the ML code. Build filter paths are relative to the repo root, even with a Root Directory set. With Root Directory `backend`, a push changing only `site/pulses/` would otherwise **not** redeploy.
 8. **Settings → Auto-Deploy**: leave **On Commit** (the default).
-9. Open `https://review-pulse-api.onrender.com/healthz` in your browser. You should see `{"status":"ok"}`.
+9. Open `https://review-pulse-agent.onrender.com/healthz` in your browser. You should see `{"status":"ok"}`.
 
 ### 4.3 Vercel: create the frontend
 
@@ -210,7 +210,7 @@ From now on, every push to `main` redeploys the site within a minute. Other bran
 
 ### 4.4 Render: allow your Vercel address (CORS)
 
-1. Render → `review-pulse-api` → **Environment** → **Edit**.
+1. Render → `review-pulse-agent` → **Environment** → **Edit**.
 2. Set `ALLOWED_ORIGINS` to the exact Vercel address from 4.3 step 6, starting with `https://`, with **no** `/` at the end.
 3. Click **Save, rebuild, and deploy**.
 
@@ -266,7 +266,7 @@ Tick each one after setup.
 - [ ] DevTools → Console shows no CORS or Content-Security-Policy errors.
 
 **Down-backend test**
-- [ ] On Render, click **Suspend** on `review-pulse-api`, reload the site: the pulse still shows, with a calm "Live status unavailable" note. Click **Resume** afterwards.
+- [ ] On Render, click **Suspend** on `review-pulse-agent`, reload the site: the pulse still shows, with a calm "Live status unavailable" note. Click **Resume** afterwards.
 
 **CORS test**
 - [ ] On a Vercel *preview* address (or `http://localhost:8000`), the console shows the backend request blocked by CORS, and the pulse still shows. This proves only your production address is allowed.
@@ -288,7 +288,7 @@ Tick each one after setup.
 |---|---|---|
 | Console: *"blocked by CORS policy: No 'Access-Control-Allow-Origin' header"* | `ALLOWED_ORIGINS` doesn't exactly match the address in the browser bar. | Copy the address exactly: `https://`, no `/` at the end, no `www`. Save and redeploy on Render. Preview addresses are blocked on purpose. |
 | Console: *"Refused to connect … violates Content Security Policy"* | The backend address in the page's CSP `connect-src` doesn't match the real Render address. | Update the address in `app.js` and in the CSP `<meta>` of the three HTML pages, then push. |
-| "Waking up the server…" never ends, then "Live status unavailable" | The backend failed to start, or it's suspended (hours ran out, or you suspended it). | Render → `review-pulse-api` → **Logs** and **Events**. Check the free hours on the Billing page. Static data still shows meanwhile. |
+| "Waking up the server…" never ends, then "Live status unavailable" | The backend failed to start, or it's suspended (hours ran out, or you suspended it). | Render → `review-pulse-agent` → **Logs** and **Events**. Check the free hours on the Billing page. Static data still shows meanwhile. |
 | Render build fails: *"No matching distribution"* or *"ModuleNotFoundError: fastapi"* | Wrong Root Directory, so the wrong `requirements.txt` was installed. | Root Directory must be `backend`; Build Command `pip install -r requirements.txt`. |
 | Render deploy fails: *"No open ports detected"* or the health check times out | The start command doesn't bind `0.0.0.0:$PORT`. | Start Command: `uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}`. |
 | Render: *"PYTHON_VERSION … invalid"* | A short version like `3.12` was used. | Use the full form, e.g. `3.12.10`. |

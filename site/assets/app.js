@@ -13,7 +13,7 @@ const LINKS = {
 };
 // The backend's public address. If you change it, also change connect-src in the
 // Content-Security-Policy of index.html, weeks.html and how.html (a test checks they match).
-const API_BASE = "https://review-pulse-api.onrender.com";
+const API_BASE = "https://review-pulse-agent.onrender.com";
 const API_TIMEOUT_MS = 90_000;      // a Render free instance can take ~1 min to wake
 const WAKING_AFTER_MS = 5_000;      // show "Waking up…" once a request takes this long
 const ATTEMPT_TIMEOUT_MS = 30_000;
