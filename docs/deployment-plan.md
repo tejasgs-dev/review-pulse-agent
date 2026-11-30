@@ -39,7 +39,7 @@ This plan puts ReviewPulse online using only free plans. It is written for someo
                                                                            ▲
    ┌───────────────────────────────────────────────┐   (6) publishes the   │
    │ GITHUB ACTIONS  pulse-check.yml               │ ──── Doc entry and ───┘
-   │ every Monday 09:00 IST (and by hand)          │      the email
+   │ every Monday 09:07 IST (and by hand)          │      the email
    │ pulse doctor → pulse run → pulse export-site  │
    │ → commits site/pulses/ to main ───────────────┼──▶ (5) Vercel and Render redeploy
    └───────────────────────────────────────────────┘        with the new week
@@ -219,13 +219,13 @@ From now on, every push to `main` redeploys the site within a minute. Other bran
 1. GitHub → **Actions** → **Pulse check** (left list) → **Run workflow** → branch `main` → **Run workflow**.
 2. Wait until it's green (about 3–5 minutes). The job page shows the run summary.
 3. It commits `site/pulses/` only if **this run appended** the week to the Doc. If the week is already in the Doc, it skips, and that's still a success.
-4. After that it runs by itself every Monday at 09:00 IST (03:30 UTC). GitHub can start scheduled runs late when it's busy, sometimes by many minutes.
+4. After that it runs by itself every Monday at 09:07 IST (03:37 UTC; an odd minute, because GitHub is busiest at the start of the hour). GitHub can still start scheduled runs late: the W48 run started 10.5 hours late.
 
 ### 4.6 The `pulse-check.yml` workflow (already built; Step 2 reuses it)
 
 Built in agent upgrade Phase 4, before deployment. Step 2 doesn't create or change it; the backend only *reads* its run status from GitHub's API.
 
-In short: it runs on `schedule` (`30 3 * * 1`) and on `workflow_dispatch` (the **Run workflow** button, with optional `week` and `dry_run`). It installs the project, restores the cached embedding model, and runs `pulse doctor`, `pulse run --engine hybrid --mode agent` and `pulse export-site --week <that week>`. Then it commits `site/pulses/` as `github-actions[bot]`. It has `permissions: contents: write` and `concurrency`, so two runs never overlap. It never uploads `runs/` or `data/`, because those hold review text.
+In short: it runs on `schedule` (`37 3 * * 1`) and on `workflow_dispatch` (the **Run workflow** button, with optional `week` and `dry_run`). It installs the project, restores the cached embedding model, and runs `pulse doctor`, `pulse run --engine hybrid --mode agent` and `pulse export-site --week <that week>`. Then it commits `site/pulses/` as `github-actions[bot]`. It has `permissions: contents: write` and `concurrency`, so two runs never overlap. It never uploads `runs/` or `data/`, because those hold review text.
 
 ---
 

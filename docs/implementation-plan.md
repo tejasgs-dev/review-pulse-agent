@@ -442,7 +442,7 @@ At most 2 fallback rounds; then `failure.json` and exit code 10, as today.
 **Goal:** a weekly pulse that runs unattended and that stakeholders find useful. *(§4.9)*
 
 ### Tasks
-- [x] Set up the scheduler: a scheduled GitHub Actions workflow, Mondays 09:00 IST (`cron: "30 3 * * 1"`, UTC), plus the manual **Run workflow** button (2026-11-28, agent upgrade Phase 4).
+- [x] Set up the scheduler: a scheduled GitHub Actions workflow, Mondays 09:07 IST (`cron: "37 3 * * 1"`, UTC; moved from `:30` on 2026-11-30 after a 10.5-hour delay), plus the manual **Run workflow** button (2026-11-28, agent upgrade Phase 4).
 - [x] Compute the run week as the ISO week that just ended (Monday–Sunday, IST): one "Pick the week" step computes it once (`last_completed_week()`) and passes `--week` to every command; a manual run may name a week.
 - [x] Name the scheduled workflow file **exactly** `.github/workflows/pulse-check.yml` (display name "Pulse check"). The website's "Pulse check" button links to `https://github.com/tejasgs-dev/review-pulse-agent/actions/workflows/pulse-check.yml`, and its "System status" panel shows that file's status badge (`…/pulse-check.yml/badge.svg`).
 - [x] After each published run, run `pulse export-site --week <W>` and commit `site/pulses/` so the website shows the new week (only the allowlisted pulse data; architecture §6 exception). The export runs **only when that run appended the week to the Doc** (`doc.action: appended` in `publish.json`): a re-run for an already-published week has new LLM text that would no longer match the Doc. It also runs when the email failed after the append, so the site never misses a week that is in the Doc.

@@ -336,6 +336,22 @@ This document lists the inputs, states, and failures the system must handle on p
 
 **Lesson.** An LLM can say "done" when it isn't. The program, not the model, must decide whether the work is complete, and must have a safe way to finish it.
 
+#### Incident: 2026-W48, the MCP server's Google token expired (2026-11-30)
+
+| ID | Scenario | Expected behavior | Covered by |
+|---|---|---|---|
+| MCP-10 | The MCP server is up and lists its tools, but its Google refresh token has expired or been revoked | `pulse doctor` fails at once: it makes one read-only `doc_contains_text` call on the real Doc and shows the server's error. Nothing is fetched, written or sent. | `cli._google_access_check`; `tests/test_publish.py::test_doctor_fails_when_the_servers_google_token_expired` |
+
+**What happened.** The scheduled W48 run started 10.5 hours late (19:42 IST instead of 09:00). Ingest, ML, the Groq writing and validation all passed (1,236 reviews, 240/250 words). The agent's first call, `check_already_published`, failed. The server answered *"Google refresh token expired or revoked: re-run the auth script locally and update GOOGLE_OAUTH_TOKEN_JSON in Render."* The run stopped with exit 11. Nothing was appended or emailed, and the site commit was skipped, because nothing was appended.
+
+**Why.** The server's Google Cloud OAuth app is in *Testing* mode. For any scope beyond basic profile and email, Google expires refresh tokens 7 days after consent. The server's own README notes this.
+
+**Why `pulse doctor` didn't catch it.** Doctor checked that the server was up and that `list_tools` matched the tool map. Neither touches Google, so an expired Google token passed doctor and failed two minutes later, at publish time.
+
+**Fix.** Doctor now makes one read-only `doc_contains_text` call on `PULSE_DOC_ID` (MCP-10). An expired token, a missing Doc, or a Doc the server can't open now fails the run at the doctor step, in about 30 seconds and before any work. On the server's side (no code change): re-authorize, update `GOOGLE_OAUTH_TOKEN_JSON` on Render, and move the OAuth app out of Testing so the token stops expiring every week. The schedule also moved from `:30` to `:37`, because GitHub is busiest at the start of the hour.
+
+**Lesson.** A health check must exercise the same credentials the real work uses. "The server is up" is not "the server can do the job".
+
 ---
 
 ## 9. Orchestration, CLI, and Scheduling (§4.8, §4.9, P6, P7)

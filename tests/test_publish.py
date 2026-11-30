@@ -462,6 +462,38 @@ def test_cli_publish_force_and_doctor_with_the_fake_server(publish_config, fake_
     assert "[ok  ] duplicate check tool 'doc_contains_text' is available" in doctor.output
 
 
+GOOGLE_EXPIRED = ("Google refresh token expired or revoked: re-run the auth script locally and "
+                  "update GOOGLE_OAUTH_TOKEN_JSON in Render.")
+
+
+def test_doctor_reads_the_doc_once_read_only(publish_config, fake_mcp):
+    before = doc_text(fake_mcp)
+    doctor = runner.invoke(app, ["doctor", "--config", str(publish_config())])
+    assert doctor.exit_code == ExitCode.OK, doctor.output
+    assert "[ok  ] the MCP server can read the Google Doc" in doctor.output
+    assert fake_mcp.tool_names() == ["doc_contains_text"]          # one read, nothing else
+    assert doc_text(fake_mcp) == before and fake_mcp.sent == []
+
+
+def test_doctor_fails_when_the_servers_google_token_expired(publish_config, fake_mcp):
+    """2026-W48: list_tools worked, so doctor passed, and publishing failed 2 minutes later."""
+    fake_mcp.fail["doc_contains_text"] = GOOGLE_EXPIRED
+    doctor = runner.invoke(app, ["doctor", "--config", str(publish_config())])
+    assert doctor.exit_code == ExitCode.DOCTOR_FAILED
+    out = " ".join(doctor.output.split())
+    assert "[FAIL] the MCP server can read the Google Doc" in out
+    assert "Google refresh token expired or revoked" in out
+    assert "update GOOGLE_OAUTH_TOKEN_JSON in Render" in out
+    assert "append_to_doc" not in fake_mcp.tool_names() and fake_mcp.sent == []
+
+
+def test_doctor_fails_when_the_doc_cannot_be_opened(publish_config, fake_mcp, monkeypatch):
+    monkeypatch.setenv("PULSE_DOC_ID", "NoSuchDoc_0123456789abcdefghij")
+    doctor = runner.invoke(app, ["doctor", "--config", str(publish_config())])
+    assert doctor.exit_code == ExitCode.DOCTOR_FAILED
+    assert "[FAIL] the MCP server can read the Google Doc" in doctor.output
+
+
 def test_doctor_fails_when_the_server_lacks_the_check_tool(publish_config, fake_mcp):
     fake_mcp.with_contains = False
     doctor = runner.invoke(app, ["doctor", "--config", str(publish_config())])

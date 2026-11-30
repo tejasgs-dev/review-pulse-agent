@@ -805,6 +805,36 @@ def _publish_summary(record: dict) -> dict:
             "calls": len(record.get("calls", []))}
 
 
+DOCTOR_PROBE = "(pulse doctor: read-only access check)"
+
+
+def _google_access_check(cfg: PulseConfig, server, tool_map) -> tuple[str, bool, str]:
+    """One read-only `doc_contains_text` call on the real Doc: proves the server's Google
+    access works and that it can open PULSE_DOC_ID. Listing tools does not touch Google, so
+    an expired Google token used to pass doctor and fail later, at publish time (2026-W48)."""
+    import anyio
+
+    from pulse.publish import mcp_client as mc
+    from pulse.publish.docs_publisher import week_in_doc
+
+    label = "the MCP server can read the Google Doc (its Google access works)"
+
+    async def probe() -> None:
+        async with mc.open_client(server) as client:
+            caller = await mc.verified_caller(client, tool_map, "docs", server)
+            await week_in_doc(caller, doc_id=cfg.publish.doc_id, marker=DOCTOR_PROBE)
+
+    try:
+        anyio.run(probe)
+    except BaseException as exc:  # noqa: BLE001 — task groups wrap the real error
+        e = mc.mcp_error(exc)
+        if e is None and not isinstance(exc, Exception):
+            raise
+        return (label, False, f"{e or exc}; fix the server's Google access before publishing "
+                              "(see README → Troubleshooting)")
+    return (label, True, "")
+
+
 def _mcp_live_checks(cfg: PulseConfig, warnings: list[str], *,
                      live: bool) -> list[tuple[str, bool, str]]:
     """Tool map validity, then (live) health, connection and tool coverage for each server."""
@@ -859,6 +889,8 @@ def _mcp_live_checks(cfg: PulseConfig, warnings: list[str], *,
         check = tool_map.spec("docs", "doc_contains_text").tool
         out.append((f"duplicate check tool {check!r} is available", check in names,
                     "the server must offer it: without it nothing is published"))
+        if check in names and cfg.publish.doc_id and name == "docs":
+            out.append(_google_access_check(cfg, server, tool_map))
         unmapped = sorted(n for n in names if "send" in n.lower()
                           and n != tool_map.spec("gmail", "send_email").tool)
         if unmapped:
