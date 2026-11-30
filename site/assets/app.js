@@ -1,21 +1,23 @@
 // ReviewPulse static site. Every number and sentence on the Dashboard and Past weeks pages
 // comes from pulses/index.json and pulses/{week}.json (written by `pulse export-site`).
+// Live extras (last weekly run, MCP server) come from the backend API on Render
+// (backend/app.py). The page never waits for it: the pulse is drawn first, from static files.
 // Text from the data is always inserted as text, never as HTML.
 "use strict";
 
 const LINKS = {
   workflow: "https://github.com/tejasgs-dev/review-pulse-agent/actions/workflows/pulse-check.yml",
-  badge: "https://github.com/tejasgs-dev/review-pulse-agent/actions/workflows/pulse-check.yml/badge.svg",
   doc: "https://docs.google.com/document/d/1b7MBW40elCdh3cA0V2FCp0TAL9IBuXVyLO4wDPViC_4/edit?usp=sharing",
   agentRepo: "https://github.com/tejasgs-dev/review-pulse-agent",
   mcpRepo: "https://github.com/tejasgs-dev/GmailGdocMCPServer",
 };
-const HEALTH_URL = "https://gworkspace-mcp.onrender.com/healthz";
-const HEALTH_TIMEOUT_MS = 90_000;   // a Render free instance can take ~1 min to wake
-const WAKING_AFTER_MS = 5_000;      // show "Waking up…" once a check takes this long
-const ATTEMPT_TIMEOUT_MS = 20_000;
+// The backend's public address. If you change it, also change connect-src in the
+// Content-Security-Policy of index.html, weeks.html and how.html (a test checks they match).
+const API_BASE = "https://review-pulse-api.onrender.com";
+const API_TIMEOUT_MS = 90_000;      // a Render free instance can take ~1 min to wake
+const WAKING_AFTER_MS = 5_000;      // show "Waking up…" once a request takes this long
+const ATTEMPT_TIMEOUT_MS = 30_000;
 const RETRY_DELAY_MS = 3_000;
-const RECHECK_AFTER_MS = 60_000;
 
 const STORES = { play_store: "Play Store", app_store: "App Store" };
 const LANGUAGES = { en: "English only" };
@@ -135,10 +137,13 @@ function renderShell(page) {
       h("button", { class: "icon-btn", type: "button", "aria-label": "Close",
         onclick: () => togglePopover(false) }, icon("close"))),
     statusRow("mcp", "MCP server", "Not checked"),
-    statusRow("run", "Last weekly run", ""),
+    statusRow("run", "Last weekly run", "Not checked"),
     statusRow("week", "Latest published week", "…"),
-    h("p", { class: "popover-note" }, icon("info"),
-      h("span", {}, "The MCP server sleeps when idle; the first check can take up to a minute.")));
+    h("div", { class: "popover-foot" },
+      h("p", { class: "popover-note" }, icon("info"),
+        h("span", {}, "The servers sleep when idle (free plan); the first check can take up to a minute.")),
+      h("button", { class: "btn btn-sm", type: "button", id: "status-refresh",
+        onclick: (e) => { e.stopPropagation(); refreshStatus(); } }, icon("repeat"), "Refresh")));
 
   const header = document.getElementById("topbar");
   header.className = "topbar";
@@ -165,16 +170,6 @@ function renderShell(page) {
     if (e.key === "Escape" && !popover.hidden) { togglePopover(false); statusBtn.focus(); }
   });
 
-  // Workflow badge: GitHub serves the image; until the workflow exists it fails to load.
-  const runValue = document.querySelector('[data-status="run"] .value');
-  const badge = h("img", { src: LINKS.badge, alt: "Pulse check workflow status", loading: "lazy" });
-  badge.addEventListener("error", () => {
-    runValue.replaceChildren("Not set up yet");
-    setDot("run", "");
-  });
-  runValue.replaceChildren(h("a", { href: LINKS.workflow, target: "_blank",
-    rel: "noopener noreferrer" }, badge));
-
   const footer = document.getElementById("footer");
   footer.className = "footer";
   const ext = (href, label) => h("a", { href, target: "_blank", rel: "noopener noreferrer" },
@@ -196,11 +191,10 @@ function setDot(key, state, pulsing = false) {
   const dot = document.querySelector(`[data-status="${key}"] .dot`);
   dot.className = `dot ${state}${pulsing ? " pulse" : ""}`.trim();
 }
-function setValue(key, text) {
-  document.querySelector(`[data-status="${key}"] .value`).textContent = text;
+function setValue(key, ...content) {
+  document.querySelector(`[data-status="${key}"] .value`).replaceChildren(...content);
 }
 
-let lastCheck = { at: 0, running: false };
 function togglePopover(open) {
   const popover = document.getElementById("status-popover");
   const btn = document.getElementById("status-btn");
@@ -210,13 +204,121 @@ function togglePopover(open) {
   loadIndex().then(
     (idx) => { setValue("week", idx.latest || "None yet"); setDot("week", ""); },
     () => { setValue("week", "Unavailable"); setDot("week", "bad"); });
-  if (!lastCheck.running && Date.now() - lastCheck.at > RECHECK_AFTER_MS) checkHealth();
+  loadStatus();                 // shared with the dashboard: at most one request per page load
+  if (!mcp.checked) checkMcp(); // only when the panel opens (docs/deployment-plan.md §5)
 }
 
-// Healthy only when /healthz answers {"status": "ok"}. The server needs a CORS header on
-// /healthz for the browser to read the answer; without it every attempt fails as "offline".
-async function checkHealth() {
-  lastCheck.running = true;
+// Refresh: ask the backend once more. Only on a click; nothing here repeats by itself.
+function refreshStatus() {
+  if (statusReq.pending || mcp.running) return;
+  statusReq = { promise: null, pending: false };
+  loadStatus();
+  checkMcp();
+}
+
+// ---------------------------------------------------------------- backend API
+// GET API_BASE + path and return the JSON body. Network errors and 5xx are retried (a sleeping
+// Render instance may drop the first connection) until API_TIMEOUT_MS; onWaking runs once if
+// it takes longer than WAKING_AFTER_MS. `again(body)` may ask for another try (MCP "waking").
+async function apiGet(path, { onWaking, again } = {}) {
+  const started = Date.now();
+  const waking = onWaking ? setTimeout(onWaking, WAKING_AFTER_MS) : null;
+  let last = null;
+  try {
+    while (Date.now() - started < API_TIMEOUT_MS) {
+      const remaining = API_TIMEOUT_MS - (Date.now() - started);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), Math.min(ATTEMPT_TIMEOUT_MS, remaining));
+      let res = null;
+      try {
+        res = await fetch(API_BASE + path, { cache: "no-store", credentials: "omit",
+          signal: ctrl.signal });
+        if (res.ok) last = await res.json();
+      } catch { /* network error, CORS block or timeout: try again until the deadline */ }
+      finally { clearTimeout(timer); }
+      if (res && !res.ok && res.status < 500) throw new Error(`${path}: HTTP ${res.status}`);
+      if (last && !(again && again(last))) return last;
+      if (API_TIMEOUT_MS - (Date.now() - started) <= RETRY_DELAY_MS) break;
+      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+    }
+  } finally { clearTimeout(waking); }
+  if (last) return last;
+  throw new Error(`${path}: no answer from the backend`);
+}
+
+// /api/status: one request per page load (or per Refresh), shared by everything that shows it.
+let statusReq = { promise: null, pending: false };
+const statusListeners = [];
+let statusLast = null;   // [phase, data]: replayed to listeners that join later
+function onStatus(fn) {
+  statusListeners.push(fn);
+  if (statusLast) fn(...statusLast);
+}
+function emitStatus(phase, data) {
+  statusLast = [phase, data];
+  for (const fn of statusListeners) fn(phase, data);
+}
+function loadStatus() {
+  if (statusReq.promise) return statusReq.promise;
+  const req = { promise: null, pending: true };
+  statusReq = req;
+  emitStatus("checking");
+  req.promise = apiGet("/api/status", { onWaking: () => emitStatus("waking") })
+    .then((data) => { emitStatus("done", data); return data; },
+      (err) => { console.warn(err); emitStatus("failed"); return null; })
+    .finally(() => { req.pending = false; });
+  return req.promise;
+}
+
+// "Mon 23 Nov, 09:04 IST"
+function formatIST(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} IST`;
+}
+
+const RUN_TEXT = {
+  success: ["ok", "✓ Succeeded"],
+  failure: ["bad", "✗ Failed"],
+  cancelled: ["warn", "Cancelled"],
+  running: ["warn", "Running now…"],
+  none: ["", "Not set up yet"],
+  unavailable: ["", "Run status unavailable"],
+};
+// [dot state, nodes] for the latest run: "✓ Succeeded · Mon 23 Nov, 09:04 IST · View run".
+function describeRun(run) {
+  const state = run && RUN_TEXT[run.state] ? run.state : "unavailable";
+  const [dot, text] = RUN_TEXT[state];
+  const nodes = [text];
+  if (state === "none" || state === "unavailable") return [dot, nodes];
+  const when = run.started_at ? formatIST(run.started_at) : "";
+  if (when) nodes.push(` · ${when}`);
+  const href = typeof run.url === "string" && run.url.startsWith("https://github.com/")
+    ? run.url : LINKS.workflow;
+  nodes.push(" · ", h("a", { href, target: "_blank", rel: "noopener noreferrer" }, "View run"));
+  return [dot, nodes];
+}
+
+// The "Last weekly run" row in the System status panel.
+onStatus((phase, data) => {
+  if (!document.querySelector('[data-status="run"]')) return;
+  if (phase === "checking") { setDot("run", "", true); setValue("run", "Checking…"); }
+  else if (phase === "waking") { setDot("run", "warn", true); setValue("run", "Waking up…"); }
+  else if (phase === "failed") { setDot("run", ""); setValue("run", "Live status unavailable"); }
+  else { const [dot, nodes] = describeRun(data.run); setDot("run", dot); setValue("run", ...nodes); }
+});
+
+// MCP server: checked through the backend, only when the System status panel opens. Any
+// problem (an error answer, still asleep after 90 s, the backend itself down) shows
+// "Needs attention". Nothing else on the page depends on it.
+const mcp = { checked: false, running: false };
+async function checkMcp() {
+  mcp.checked = true;
+  mcp.running = true;
   const navDot = document.getElementById("status-dot");
   const show = (state, text, pulsing = false) => {
     setDot("mcp", state, pulsing);
@@ -224,25 +326,17 @@ async function checkHealth() {
     setValue("mcp", text);
   };
   show("", "Checking…", true);
-  const started = Date.now();
-  const waking = setTimeout(() => show("warn", "Waking up…", true), WAKING_AFTER_MS);
-  let online = false;
-  while (Date.now() - started < HEALTH_TIMEOUT_MS) {
-    const remaining = HEALTH_TIMEOUT_MS - (Date.now() - started);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), Math.min(ATTEMPT_TIMEOUT_MS, remaining));
-    try {
-      const res = await fetch(HEALTH_URL, { cache: "no-store", signal: ctrl.signal });
-      if (res.ok && (await res.json()).status === "ok") { online = true; break; }
-    } catch { /* network error, CORS block or timeout: try again until the deadline */ }
-    finally { clearTimeout(timer); }
-    const left = HEALTH_TIMEOUT_MS - (Date.now() - started);
-    if (left <= RETRY_DELAY_MS) break;
-    await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-  }
-  clearTimeout(waking);
-  if (online) show("ok", "Online"); else show("bad", "Offline");
-  lastCheck = { at: Date.now(), running: false };
+  let state = "needs_attention";
+  try {
+    const body = await apiGet("/api/mcp-health", {
+      onWaking: () => show("warn", "Waking up…", true),
+      again: (b) => b.state === "waking",
+    });
+    state = body.state;
+  } catch (err) { console.warn(err); }
+  if (state === "online") show("ok", "Online");
+  else show("bad", "Needs attention");
+  mcp.running = false;
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -276,10 +370,14 @@ async function renderDashboard(root) {
   const total = playN + appN || 1;
   const maxShare = Math.max(...data.themes.map((t) => t.share), 0.0001);
 
+  const live = h("p", { class: "live-strip", role: "status" });
+  const banner = h("div", { class: "banner", role: "status", hidden: true });
+
   root.replaceChildren(
+    banner,
     h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, "ReviewPulse"),
-        h("p", {}, "Weekly insights from Groww app reviews")),
+        h("p", {}, "Weekly insights from Groww app reviews"), live),
       h("div", { class: "select-wrap" }, icon("calendar", "lead"), select, icon("chevron", "trail"))),
 
     h("div", { class: "grid grid-4" },
@@ -346,6 +444,34 @@ async function renderDashboard(root) {
             h("p", {}, a.action),
             h("p", { class: "watch" }, icon("eye"),
               h("span", {}, h("b", {}, "Watch for: "), a.signal))))))));
+
+  // After the pulse is drawn: one request to the backend for the live extras.
+  onStatus((phase, status) => showLive(live, banner, idx, phase, status));
+  loadStatus();
+}
+
+function showLive(live, banner, idx, phase, status) {
+  const dot = (state, pulsing = false) =>
+    h("span", { class: `dot ${state}${pulsing ? " pulse" : ""}`.trim() });
+  if (phase === "checking") {
+    return live.replaceChildren(dot("", true), "Checking the last weekly run…");
+  }
+  if (phase === "waking") {
+    return live.replaceChildren(dot("warn", true), "Waking up the server (free plan, ~1 minute)…");
+  }
+  if (phase === "failed") return live.replaceChildren(dot(""), "Live status unavailable");
+  const [state, nodes] = describeRun(status.run);
+  live.replaceChildren(dot(state), "Last weekly run: ", ...nodes);
+  // The backend redeploys with each new week too. If it has a newer week than the files this
+  // page loaded (an old cached copy), suggest a reload.
+  const newer = status.latest_week;
+  if (typeof newer === "string" && WEEK_RE.test(newer) && idx.latest && newer > idx.latest) {
+    banner.replaceChildren(icon("info"),
+      h("span", {}, `A newer pulse (${newer}) has been published.`),
+      h("button", { class: "btn btn-sm", type: "button", onclick: () => location.reload() },
+        icon("repeat"), "Refresh"));
+    banner.hidden = false;
+  }
 }
 
 function statCard(label, iconName, ...body) {

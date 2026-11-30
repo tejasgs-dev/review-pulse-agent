@@ -1,6 +1,6 @@
 # Deployment Plan (free plans only)
 
-*Status: draft for approval, 2026-11-28. Nothing here is built or deployed yet.*
+*Status: approved. Step 2 (backend and frontend changes) built on 2026-11-30; not deployed yet.*
 
 This plan puts ReviewPulse online using only free plans. It is written for someone deploying for the first time. Every platform setting in it was checked against the current Vercel, Render and GitHub docs on 2026-11-28 (links in each section).
 
@@ -69,7 +69,7 @@ Step by step:
 | `/api/pulses/latest` | The newest week's full pulse | `site/pulses/{latest}.json` |
 | `/api/pulses/{week}` | One week, e.g. `2026-W46`. Bad week names → 400, unknown week → 404 | `site/pulses/{week}.json` |
 | `/api/status` | The latest `pulse-check.yml` run (result, when, link to it), the latest published week, the backend's version | GitHub REST API, `GET /repos/tejasgs-dev/review-pulse-agent/actions/workflows/pulse-check.yml/runs?per_page=1` |
-| `/api/mcp-health` | Is the MCP server online, still waking, or offline? | `GET https://gworkspace-mcp.onrender.com/healthz`, 15-second limit |
+| `/api/mcp-health` | `online`, `waking` (no answer within 15 s, or Render's 502/503/504 while it starts; not cached, so the page asks again for up to 90 s) or `needs_attention` (any other problem) | `GET https://gworkspace-mcp.onrender.com/healthz`, 15-second limit |
 
 Answers from GitHub and the MCP server are **remembered for 5 minutes** (a small in-memory cache), so many visitors don't mean many outside calls. The cache is lost when the service sleeps, which is fine.
 
@@ -78,8 +78,8 @@ The site itself uses `/api/status` and `/api/mcp-health`. The `/api/pulses` endp
 ### What the site shows with it
 
 - **Last weekly run**: "✓ Succeeded · Mon 23 Nov, 09:04 IST · View run" (or "✗ Failed", "Running now…", "Not set up yet" if the workflow has never run).
-- **MCP server**: Online / Asleep or waking / Offline. Checked only when the System status panel is opened.
-- **A banner if the site's data is out of date**: if GitHub says the last run succeeded after the week the page shows was published, the page suggests pressing Refresh.
+- **MCP server**: Online / Waking up… / Needs attention. Checked only when the System status panel is opened. Any failure shows "Needs attention" and affects nothing else. `/healthz` can't see the server's Google login, so an expired Google token shows as a failed weekly run instead.
+- **A banner if the site's data is out of date**: if the backend's copy of `index.json` has a newer week than the one the page loaded, the page suggests pressing Refresh.
 
 ### Why this is the simplest free option
 
@@ -112,7 +112,7 @@ No real values here, ever. Values go only into the platform dashboards.
 | Name | Required? | What it's for |
 |---|---|---|
 | `ALLOWED_ORIGINS` | Yes | The only website allowed to call the API from a browser (CORS). Your exact Vercel address, e.g. `https://review-pulse.vercel.app`: no path, no slash at the end. For more than one, separate with commas. |
-| `PYTHON_VERSION` | Yes | Pins Python, e.g. `3.12.8`. Render needs the full `x.y.z` form. Without it Render uses its newest default (3.14.10 for new services). |
+| `PYTHON_VERSION` | Yes | Pins Python, e.g. `3.12.10`. Render needs the full `x.y.z` form. Without it Render uses its newest default (3.14.10 for new services). |
 | `GITHUB_REPO` | No (default `tejasgs-dev/review-pulse-agent`) | The repo whose workflow runs are shown. |
 | `GITHUB_WORKFLOW` | No (default `pulse-check.yml`) | The workflow file to report on. |
 | `GITHUB_TOKEN_READONLY` | No, recommended | A fine-grained GitHub token with **read-only** access to this repo's Actions. Without it the backend uses GitHub's anonymous limit (60 requests an hour, shared with other Render users on the same outgoing IP). With it, 5,000 an hour. *Not* named `GITHUB_TOKEN`, to avoid confusion with the Actions token. |
@@ -175,7 +175,7 @@ If it leaks, it can only read this public repo's Actions runs, which anyone can 
    - **Root Directory**: `backend` (if the field isn't on this form, set it after creation in **Settings → Build → Root Directory**).
    - **Language**: `Python 3`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `uvicorn app:app --host 0.0.0.0 --port $PORT`
+   - **Start Command**: `uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}`
    - **Instance type / compute plan**: **Free**
 5. Open **Advanced**:
    - **Environment Variables** → **Add Environment Variable** for each row of the Render table in §3. For `ALLOWED_ORIGINS`, put a placeholder `https://example.invalid` for now; you'll fix it in step 4.4.
@@ -254,14 +254,14 @@ Tick each one after setup.
 - [ ] `https://<backend>/api/pulses/latest` shows the newest week.
 - [ ] `https://<backend>/api/pulses/nope` returns an error (400), not a crash.
 - [ ] `https://<backend>/api/status` shows the last `pulse-check.yml` run (or "not set up yet" before the first run).
-- [ ] `https://<backend>/api/mcp-health` shows `online` (it may take up to a minute if MCP is asleep).
+- [ ] `https://<backend>/api/mcp-health` shows `online` (it may take up to a minute if MCP is asleep), or `needs_attention` if the MCP server has a problem. Either way nothing else breaks.
 - [ ] The Render **Logs** tab shows no errors and no secret values.
 
 **Frontend (Vercel)**
 - [ ] The Vercel address opens the Dashboard with the latest pulse **right away**, before the backend answers.
 - [ ] After 15+ quiet minutes, reload: *"Waking up the server (free plan, ~1 minute)…"* appears, then the run status replaces it.
 - [ ] **Refresh** reloads the data once. Nothing reloads by itself: in DevTools → Network, no new requests appear while you wait 5 minutes.
-- [ ] Opening **System status** checks the MCP server once and shows Online.
+- [ ] Opening **System status** checks the MCP server once and shows Online (or Needs attention while the MCP server has a problem).
 - [ ] **Past weeks** and **How it works** pages open. Links to the workflow and the Doc work.
 - [ ] DevTools → Console shows no CORS or Content-Security-Policy errors.
 
@@ -290,8 +290,8 @@ Tick each one after setup.
 | Console: *"Refused to connect … violates Content Security Policy"* | The backend address in the page's CSP `connect-src` doesn't match the real Render address. | Update the address in `app.js` and in the CSP `<meta>` of the three HTML pages, then push. |
 | "Waking up the server…" never ends, then "Live status unavailable" | The backend failed to start, or it's suspended (hours ran out, or you suspended it). | Render → `review-pulse-api` → **Logs** and **Events**. Check the free hours on the Billing page. Static data still shows meanwhile. |
 | Render build fails: *"No matching distribution"* or *"ModuleNotFoundError: fastapi"* | Wrong Root Directory, so the wrong `requirements.txt` was installed. | Root Directory must be `backend`; Build Command `pip install -r requirements.txt`. |
-| Render deploy fails: *"No open ports detected"* or the health check times out | The start command doesn't bind `0.0.0.0:$PORT`. | Start Command: `uvicorn app:app --host 0.0.0.0 --port $PORT`. |
-| Render: *"PYTHON_VERSION … invalid"* | A short version like `3.12` was used. | Use the full form, e.g. `3.12.8`. |
+| Render deploy fails: *"No open ports detected"* or the health check times out | The start command doesn't bind `0.0.0.0:$PORT`. | Start Command: `uvicorn app:app --host 0.0.0.0 --port ${PORT:-10000}`. |
+| Render: *"PYTHON_VERSION … invalid"* | A short version like `3.12` was used. | Use the full form, e.g. `3.12.10`. |
 | New week shows on Vercel but not at `/api/pulses/latest` | Render didn't redeploy for a `site/pulses/` change. | Check that Build Filters include `site/pulses/**`. Click **Manual Deploy → Deploy latest commit** once. |
 | Neither Vercel nor Render redeployed after the workflow's commit | Rare: the bot's push didn't reach them. | Click redeploy by hand once. If it keeps happening, add a free **Deploy Hook** (Vercel: Settings → Git → Deploy Hooks; Render: Settings → Deploy Hook), store each URL as a GitHub secret, and have the workflow call it. |
 | `/api/status` says *"GitHub rate limit"* | Anonymous limit of 60/hour from a shared Render IP. | Add `GITHUB_TOKEN_READONLY` (§4.1). |

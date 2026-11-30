@@ -183,7 +183,7 @@ The weekly run is [`.github/workflows/pulse-check.yml`](.github/workflows/pulse-
 
 ## Website
 
-`site/` is a static, read-only website for the pulses: **Dashboard** (latest week, with a week selector), **Past weeks** and **How it works**. It is plain HTML, CSS and JavaScript, with no build step, no backend and no secrets. The design came from Google Stitch; that export is kept in `docs/stitch-export/` as a reference only, outside `site/` so it is not served.
+`site/` is a static, read-only website for the pulses: **Dashboard** (latest week, with a week selector), **Past weeks** and **How it works**. It is plain HTML, CSS and JavaScript, with no build step and no secrets, hosted on Vercel. A small read-only backend API on Render (`backend/`) adds live status; the pages never wait for it. The design came from Google Stitch; that export is kept in `docs/stitch-export/` as a reference only, outside `site/` so it is not served.
 
 **Data.** The pages read `site/pulses/index.json` and `site/pulses/{week}.json`, which `pulse export-site --week <W>` writes from `runs/<W>/`. These files are committed. They hold counts, theme labels and shares, the top-3 summaries, the three quotes (theme, text, rating, store) and the three actions, and nothing else: no review IDs, no keywords, no other review text (architecture §6, written exception). The export refuses a week that failed validation and re-scans every text field for PII.
 
@@ -192,21 +192,22 @@ pulse export-site --week 2026-W46
 git add site/pulses && git commit -m "Add the 2026-W46 pulse to the site"
 ```
 
-**Buttons.** *Pulse check* opens the `pulse-check.yml` GitHub Actions workflow in a new tab. *System status* checks the MCP server's `GET /healthz` for up to 90 seconds ("Checking…", then "Waking up…", then "Online" or "Offline"), and shows the workflow's status badge and the latest published week. The browser can only read `/healthz` if the server sends `Access-Control-Allow-Origin` on that route.
+**Live status (backend).** After the pulse is drawn, the Dashboard asks the backend (`GET /api/status`) how the latest `pulse-check.yml` run went: "Last weekly run: ✓ Succeeded · Mon 23 Nov, 09:04 IST · View run". While a sleeping free Render instance wakes up, it says "Waking up the server (free plan, ~1 minute)…". If the backend can't be reached, it says "Live status unavailable" and the rest of the page is unaffected.
+
+**Buttons.** *Pulse check* opens the `pulse-check.yml` GitHub Actions workflow in a new tab. *System status* shows the last weekly run, the latest published week and the MCP server, which the backend checks (`GET /api/mcp-health` → the server's `/healthz`) only when the panel is opened: "Online", or "Needs attention" for any problem (an error answer, no answer within 90 seconds, or the backend itself down). *Refresh* asks again once. Nothing on the page polls or reloads by itself: the free Render hours are shared with the MCP server. `/healthz` can't see the server's Google login; an expired Google token shows up as a failed weekly run (the `pulse doctor` step).
+
+**Backend API** (`backend/app.py`, FastAPI, read-only, GET only): `/healthz`, `/api/pulses`, `/api/pulses/latest`, `/api/pulses/{week}`, `/api/status`, `/api/mcp-health`. It reads `site/pulses/` from its own copy of the repo, has no LLM or MCP key, and caches GitHub and MCP answers for 5 minutes. Its address is in `site/assets/app.js` (`API_BASE`) and in the `connect-src` of the three pages' Content-Security-Policy; `tests/test_site_static.py` checks they match.
 
 **Preview locally.**
 
 ```bash
 python -m http.server 8000 --directory site    # then open http://localhost:8000
+ALLOWED_ORIGINS=http://localhost:8000 uvicorn app:app --app-dir backend --port 8001   # optional
 ```
 
-**Hosting on Render (Static Site).**
+Locally the page still calls the Render address, which blocks `localhost` (CORS) on purpose, so the live status says "unavailable"; the pulse shows normally.
 
-1. In Render, choose **New → Static Site** and connect `tejasgs-dev/review-pulse-agent`.
-2. Branch: `main`. Root directory: leave empty. Build command: leave empty (or `true` if Render requires one). **Publish directory: `site`**.
-3. No environment variables are needed.
-4. Create the site. Every push to `main` redeploys it, so a committed `pulse export-site` shows up within a minute or two.
-5. Optional: under **Redirects/Rewrites**, nothing is needed (the pages are plain files). Under **Headers**, you can add `Cache-Control: no-cache` for `/pulses/*` so a new week shows immediately.
+**Hosting.** The site is on Vercel (Root Directory `site`, no build) and the backend on Render (Root Directory `backend`). Setup, settings and checks: [docs/deployment-plan.md](docs/deployment-plan.md) §4–§7.
 
 ## Troubleshooting
 

@@ -41,7 +41,8 @@ Issues = "https://github.com/tejasgs-dev/review-pulse-agent/issues"
 # Optional paid provider: `llm.provider: anthropic` (Claude API, needs ANTHROPIC_API_KEY);
 # required by `pulse run --engine llm`.
 llm = ["anthropic>=0.70"]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+# fastapi: tests/test_backend.py (the Render backend has its own backend/requirements.txt).
+dev = ["pytest>=8.0", "ruff>=0.6", "fastapi>=0.115"]
 
 [project.scripts]
 pulse = "pulse.cli:app"
@@ -57,7 +58,7 @@ addopts = "-m 'not slow'"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "backend"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]

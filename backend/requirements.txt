@@ -1,0 +1,4 @@
+# Render installs only this file (Root Directory: backend). Keep it small: no ML packages.
+fastapi==0.163.2
+uvicorn==0.54.0
+httpx==0.28.1
